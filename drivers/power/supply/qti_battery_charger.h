@@ -208,8 +208,11 @@ enum xm_property_id {
 	XM_PROP_INPUT_SUSPEND,
 	XM_PROP_FASTCHGMODE,
 	XM_PROP_NIGHT_CHARGING,
+#if !defined(CONFIG_MI_CHARGER_M81) || defined(CONFIG_MI_CHARGER_M81_OS3_PROPS)
+	/* the HyperOS 3 M81 firmware has these two ids, the nodes stay hidden on M81 */
 	XM_PROP_BLANK_STATUS,
 	XM_PROP_SCREEN_CCTOG,
+#endif
 	XM_PROP_SOC_DECIMAL,
 	XM_PROP_SOC_DECIMAL_RATE,
 	XM_PROP_QUICK_CHARGE_TYPE,
