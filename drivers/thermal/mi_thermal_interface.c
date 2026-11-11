@@ -966,8 +966,10 @@ static void create_thermal_message_node(void)
 		mi_thermal_dev.dev =
 			device_create(mi_thermal_dev.class, NULL, 'H', NULL,
 				      "thermal_message");
-		if (!mi_thermal_dev.dev) {
+		if (IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
 			pr_err("%s create device dev err\n", __func__);
+			mi_thermal_dev.dev = NULL;
+			mi_thermal_dev.class = NULL;
 			return;
 		}
 		mi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;
