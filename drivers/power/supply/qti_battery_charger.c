@@ -1467,9 +1467,29 @@ static ssize_t charging_state_show(struct device *dev,
 	return sysfs_emit(buf, "%d\n", state);
 }
 static DEVICE_ATTR_RO(charging_state);
+#endif
+
+static ssize_t state_of_health_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = to_power_supply(dev);
+	struct battery_chg_dev *bcdev = power_supply_get_drvdata(psy);
+	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+	int rc;
+
+	rc = read_property_id(bcdev, pst, BATT_SOH);
+	if (rc < 0)
+		return rc;
+
+	return sysfs_emit(buf, "%d\n", pst->prop[BATT_SOH]);
+}
+static DEVICE_ATTR_RO(state_of_health);
 
 static struct attribute *battery_psy_attrs[] = {
+#ifndef CONFIG_MI_CHARGER_M81
 	&dev_attr_charging_state.attr,
+#endif
+	&dev_attr_state_of_health.attr,
 	NULL,
 };
 
@@ -1481,7 +1501,6 @@ static const struct attribute_group *battery_psy_attr_groups[] = {
 	&battery_psy_attr_group,
 	NULL,
 };
-#endif
 
 static int battery_psy_get_prop(struct power_supply *psy,
 		enum power_supply_property prop,
@@ -1761,9 +1780,7 @@ static int battery_chg_init_psy(struct battery_chg_dev *bcdev)
 
 	psy_cfg.drv_data = bcdev;
 	psy_cfg.of_node = bcdev->dev->of_node;
-#ifndef CONFIG_MI_CHARGER_M81
 	psy_cfg.attr_grp = battery_psy_attr_groups;
-#endif
 
 	bcdev->psy_list[PSY_TYPE_BATTERY].psy =
 		devm_power_supply_register(bcdev->dev,
