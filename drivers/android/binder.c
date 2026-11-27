@@ -806,6 +806,64 @@ static void binder_restore_priority(struct binder_thread *thread,
 	binder_do_set_priority(thread, desired, /* verify = */ false);
 }
 
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+#define BINDER_TXN_OEM_UI_INHERIT_RT	(1ULL << 0)
+
+static bool binder_is_ui_rt_proc(const char *comm)
+{
+	return !strcmp(comm, "ndroid.systemui") ||
+	       !strcmp(comm, "s.nexuslauncher") ||
+	       !strcmp(comm, "droid.launcher3");
+}
+
+static bool binder_is_ui_rt_caller(const struct task_struct *tsk,
+				   bool *force_rt)
+{
+	const struct task_struct *leader;
+
+	*force_rt = false;
+	if (!tsk)
+		return false;
+
+	/* Main UI thread of SystemUI or Launcher (when running RT) */
+	if (tsk->pid == tsk->tgid)
+		return is_rt_policy(tsk->policy) &&
+		       binder_is_ui_rt_proc(tsk->comm);
+
+	leader = tsk->group_leader;
+	if (!leader)
+		return false;
+
+	/* RenderThread of SystemUI or Launcher (when running RT) */
+	if (!strcmp(tsk->comm, "RenderThread"))
+		return is_rt_policy(tsk->policy) &&
+		       binder_is_ui_rt_proc(leader->comm);
+
+	/* WindowManager Shell threads inside SystemUI */
+	if (!strcmp(leader->comm, "ndroid.systemui") &&
+	    (!strcmp(tsk->comm, "wmshell.main") ||
+	     !strcmp(tsk->comm, "wmshell.anim") ||
+	     !strcmp(tsk->comm, "ll.splashscreen"))) {
+		*force_rt = true;
+		return true;
+	}
+
+	return false;
+}
+
+static bool binder_is_ui_rt_target(const struct task_struct *tsk)
+{
+	const struct task_struct *leader;
+
+	if (!tsk)
+		return false;
+
+	leader = tsk->group_leader ? tsk->group_leader : tsk;
+	return !strcmp(leader->comm, "system_server") ||
+	       binder_is_ui_rt_proc(leader->comm);
+}
+#endif
+
 static void binder_transaction_priority(struct binder_thread *thread,
 					struct binder_transaction *t,
 					struct binder_node *node)
@@ -816,6 +874,9 @@ static void binder_transaction_priority(struct binder_thread *thread,
 		.sched_policy = node->sched_policy,
 		.prio = node->min_priority,
 	};
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+	bool ui_inherit_rt = false;
+#endif
 
 	trace_android_vh_binder_transaction_priority(thread, t);
 
@@ -824,9 +885,23 @@ static void binder_transaction_priority(struct binder_thread *thread,
 
 	t->set_priority_called = true;
 
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+	ui_inherit_rt = !!(t->android_oem_data1 & BINDER_TXN_OEM_UI_INHERIT_RT);
+#endif
+
 	if (!node->inherit_rt && is_rt_policy(desired.sched_policy)) {
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+		if (ui_inherit_rt) {
+			desired.sched_policy = SCHED_FIFO;
+			desired.prio = to_kernel_prio(SCHED_FIFO, 1);
+		} else {
+			desired.prio = NICE_TO_PRIO(0);
+			desired.sched_policy = SCHED_NORMAL;
+		}
+#else
 		desired.prio = NICE_TO_PRIO(0);
 		desired.sched_policy = SCHED_NORMAL;
+#endif
 	}
 
 	if (node_prio.prio < desired.prio ||
@@ -861,7 +936,17 @@ static void binder_transaction_priority(struct binder_thread *thread,
 	}
 	spin_unlock(&thread->prio_lock);
 
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+	if (ui_inherit_rt &&
+	    desired.sched_policy == SCHED_FIFO &&
+	    desired.prio == to_kernel_prio(SCHED_FIFO, 1) &&
+	    binder_is_ui_rt_target(task))
+		binder_do_set_priority(thread, &desired, /* verify = */ false);
+	else
+		binder_set_priority(thread, &desired);
+#else
 	binder_set_priority(thread, &desired);
+#endif
 	trace_android_vh_binder_set_priority(t, task);
 }
 
@@ -3506,6 +3591,21 @@ static void binder_transaction(struct binder_proc *proc,
 		/* Inherit supported policies for synchronous transactions */
 		t->priority.sched_policy = current->policy;
 		t->priority.prio = current->prio;
+#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
+		if (!reply && binder_is_ui_rt_target(target_proc->tsk)) {
+			bool force_rt = false;
+
+			if (binder_is_ui_rt_caller(current, &force_rt)) {
+				if (force_rt) {
+					t->priority.sched_policy = SCHED_FIFO;
+					t->priority.prio =
+						to_kernel_prio(SCHED_FIFO, 1);
+				}
+				t->android_oem_data1 |=
+					BINDER_TXN_OEM_UI_INHERIT_RT;
+			}
+		}
+#endif
 	} else {
 		/* Otherwise, fall back to the default priority */
 		t->priority = target_proc->default_priority;
