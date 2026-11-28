@@ -95,13 +95,63 @@ int gf_power_on(struct gf_dev *gf_dev)
 	}
 
 #endif
+	mutex_lock(&gf_dev->supplies.lock);
+	if (!gf_dev->supplies.enabled) {
+		if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda)) {
+			rc = regulator_set_load(gf_dev->supplies.vdda, 200000);
+			if (rc) {
+				pr_err("failed to set vdda load: %d\n", rc);
+				goto out_unlock;
+			}
+			rc = regulator_enable(gf_dev->supplies.vdda);
+			if (rc) {
+				pr_err("failed to enable vdda: %d\n", rc);
+				goto out_unlock;
+			}
+		}
+
+		if (!IS_ERR_OR_NULL(gf_dev->supplies.vddb)) {
+			rc = regulator_set_load(gf_dev->supplies.vddb, 200000);
+			if (rc) {
+				pr_err("failed to set vddb load: %d\n", rc);
+				goto err_disable_vdda;
+			}
+			rc = regulator_enable(gf_dev->supplies.vddb);
+			if (rc) {
+				pr_err("failed to enable vddb: %d\n", rc);
+				goto err_disable_vdda;
+			}
+		}
+
+		gf_dev->supplies.enabled = true;
+	}
+	mutex_unlock(&gf_dev->supplies.lock);
+
 	msleep(10);
+	return rc;
+
+err_disable_vdda:
+	if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda))
+		regulator_disable(gf_dev->supplies.vdda);
+out_unlock:
+	mutex_unlock(&gf_dev->supplies.lock);
 	return rc;
 }
 
 int gf_power_off(struct gf_dev *gf_dev)
 {
 	int rc = 0;
+
+	mutex_lock(&gf_dev->supplies.lock);
+	if (gf_dev->supplies.enabled) {
+		if (!IS_ERR_OR_NULL(gf_dev->supplies.vddb))
+			regulator_disable(gf_dev->supplies.vddb);
+		if (!IS_ERR_OR_NULL(gf_dev->supplies.vdda))
+			regulator_disable(gf_dev->supplies.vdda);
+		gf_dev->supplies.enabled = false;
+	}
+	mutex_unlock(&gf_dev->supplies.lock);
+
 #ifdef GF_PW_CTL
 
 	if (gpio_is_valid(gf_dev->pwr_gpio)) {
