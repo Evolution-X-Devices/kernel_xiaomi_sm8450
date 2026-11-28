@@ -7,7 +7,9 @@
 #define __GF_SPI_H
 
 #include <linux/types.h>
+#include <linux/mutex.h>
 #include <linux/notifier.h>
+#include <linux/workqueue.h>
 /**********************************************************/
 enum FP_MODE {
 	GF_IMAGE_MODE = 0,
@@ -81,6 +83,8 @@ struct gf_ioc_chip_info {
 struct gf_supplies {
 	struct regulator *vdda;
 	struct regulator *vddb;
+	bool enabled;
+	struct mutex lock;
 };
 
 #define GF_IOC_MAGIC 'g' /*define magic number*/
@@ -145,11 +149,12 @@ struct gf_dev {
 #ifdef GF_FASYNC
 	struct fasync_struct *async;
 #endif
-	struct notifier_block notifier;
+	struct workqueue_struct *screen_state_wq;
+	struct delayed_work screen_state_dw;
+	int panel_retry_count;
 	char device_available;
 	char fb_black;
 	char wait_finger_down;
-	struct work_struct work;
 	struct gf_supplies supplies;
 };
 

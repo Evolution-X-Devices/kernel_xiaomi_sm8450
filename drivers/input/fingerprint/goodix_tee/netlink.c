@@ -26,7 +26,7 @@ void sendnlmsg(char *message)
 	int slen = 0;
 	int ret = 0;
 
-	if (!message || !nl_sk || !pid) {
+	if (!message || !nl_sk || pid <= 0) {
 		return;
 	}
 
