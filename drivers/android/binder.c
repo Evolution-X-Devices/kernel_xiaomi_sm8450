@@ -710,7 +710,8 @@ static int to_kernel_prio(int policy, int user_priority)
 
 static void binder_do_set_priority(struct binder_thread *thread,
 				   const struct binder_priority *desired,
-				   bool verify)
+				   bool verify_rlimit,
+				   bool is_restore)
 {
 	struct task_struct *task = thread->task;
 	int priority; /* user-space prio value */
@@ -729,7 +730,7 @@ static void binder_do_set_priority(struct binder_thread *thread,
 
 	priority = to_userspace_prio(policy, desired->prio);
 
-	if (verify && is_rt_policy(policy) && !has_cap_nice) {
+	if (verify_rlimit && is_rt_policy(policy) && !has_cap_nice) {
 		long max_rtprio = task_rlimit(task, RLIMIT_RTPRIO);
 
 		if (max_rtprio == 0) {
@@ -740,7 +741,7 @@ static void binder_do_set_priority(struct binder_thread *thread,
 		}
 	}
 
-	if (verify && is_fair_policy(policy) && !has_cap_nice) {
+	if (verify_rlimit && is_fair_policy(policy) && !has_cap_nice) {
 		long min_nice = rlimit_to_nice(task_rlimit(task, RLIMIT_NICE));
 
 		if (min_nice > MAX_NICE) {
@@ -764,7 +765,7 @@ static void binder_do_set_priority(struct binder_thread *thread,
 				  desired->prio);
 
 	spin_lock(&thread->prio_lock);
-	if (!verify && thread->prio_state == BINDER_PRIO_ABORT) {
+	if (is_restore && thread->prio_state == BINDER_PRIO_ABORT) {
 		/*
 		 * A new priority has been set by an incoming nested
 		 * transaction. Abort this priority restore and allow
@@ -797,13 +798,15 @@ static void binder_do_set_priority(struct binder_thread *thread,
 static void binder_set_priority(struct binder_thread *thread,
 				const struct binder_priority *desired)
 {
-	binder_do_set_priority(thread, desired, /* verify = */ true);
+	binder_do_set_priority(thread, desired, /* verify_rlimit = */ true,
+			       /* is_restore = */ false);
 }
 
 static void binder_restore_priority(struct binder_thread *thread,
 				    const struct binder_priority *desired)
 {
-	binder_do_set_priority(thread, desired, /* verify = */ false);
+	binder_do_set_priority(thread, desired, /* verify_rlimit = */ false,
+			       /* is_restore = */ true);
 }
 
 #ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
@@ -839,8 +842,14 @@ static bool binder_is_ui_rt_caller(const struct task_struct *tsk,
 		return is_rt_policy(tsk->policy) &&
 		       binder_is_ui_rt_proc(leader->comm);
 
-	/* WindowManager Shell threads inside SystemUI */
-	if (!strcmp(leader->comm, "ndroid.systemui") &&
+	/*
+	 * WindowManager Shell threads inside SystemUI. Require the group
+	 * leader to run RT (granted only by ActivityManagerService) so
+	 * unprivileged apps cannot spoof comm via prctl(PR_SET_NAME) and
+	 * camera FIFO backoff is automatically respected.
+	 */
+	if (is_rt_policy(leader->policy) &&
+	    !strcmp(leader->comm, "ndroid.systemui") &&
 	    (!strcmp(tsk->comm, "wmshell.main") ||
 	     !strcmp(tsk->comm, "wmshell.anim") ||
 	     !strcmp(tsk->comm, "ll.splashscreen"))) {
@@ -851,15 +860,19 @@ static bool binder_is_ui_rt_caller(const struct task_struct *tsk,
 	return false;
 }
 
-static bool binder_is_ui_rt_target(const struct task_struct *tsk)
+static bool binder_is_ui_rt_target(const struct binder_proc *proc)
 {
 	const struct task_struct *leader;
 
-	if (!tsk)
+	if (!proc || !proc->tsk)
 		return false;
 
-	leader = tsk->group_leader ? tsk->group_leader : tsk;
-	return !strcmp(leader->comm, "system_server") ||
+	leader = proc->tsk->group_leader ? proc->tsk->group_leader : proc->tsk;
+	if (!strcmp(leader->comm, "system_server"))
+		return proc->cred &&
+		       from_kuid(&init_user_ns, proc->cred->uid) == 1000;
+
+	return is_rt_policy(leader->policy) &&
 	       binder_is_ui_rt_proc(leader->comm);
 }
 #endif
@@ -940,8 +953,10 @@ static void binder_transaction_priority(struct binder_thread *thread,
 	if (ui_inherit_rt &&
 	    desired.sched_policy == SCHED_FIFO &&
 	    desired.prio == to_kernel_prio(SCHED_FIFO, 1) &&
-	    binder_is_ui_rt_target(task))
-		binder_do_set_priority(thread, &desired, /* verify = */ false);
+	    binder_is_ui_rt_target(thread->proc))
+		binder_do_set_priority(thread, &desired,
+				       /* verify_rlimit = */ false,
+				       /* is_restore = */ false);
 	else
 		binder_set_priority(thread, &desired);
 #else
@@ -3592,7 +3607,7 @@ static void binder_transaction(struct binder_proc *proc,
 		t->priority.sched_policy = current->policy;
 		t->priority.prio = current->prio;
 #ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-		if (!reply && binder_is_ui_rt_target(target_proc->tsk)) {
+		if (!reply && binder_is_ui_rt_target(target_proc)) {
 			bool force_rt = false;
 
 			if (binder_is_ui_rt_caller(current, &force_rt)) {
