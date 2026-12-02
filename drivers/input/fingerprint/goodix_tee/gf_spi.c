@@ -670,8 +670,9 @@ static int gf_open(struct inode *inode, struct file *filp)
 		nonseekable_open(inode, filp);
 		pr_debug("Succeed to open device. irq = %d\n", gf_dev->irq);
 		if (gf_dev->screen_state_wq) {
+			gf_dev->panel_retry_count = 0;
 			queue_delayed_work(gf_dev->screen_state_wq,
-					   &gf_dev->screen_state_dw, 5 * HZ);
+					   &gf_dev->screen_state_dw, 0);
 		}
 	} else {
 		pr_debug("No device for minor %d\n", iminor(inode));
@@ -804,23 +805,25 @@ static void goodix_screen_state_for_fingerprint_callback(
 	case DRM_PANEL_EVENT_BLANK_LP:
 		pr_debug("%s: DRM_PANEL_EVENT_BLANK(%d)\n", __func__,
 			 notification->notif_type);
-		if (gf_dev->device_available == 1 && !gf_dev->fb_black) {
+		if (!gf_dev->fb_black) {
 			gf_dev->fb_black = 1;
-			gf_dev->wait_finger_down = true;
+			if (gf_dev->device_available == 1) {
+				gf_dev->wait_finger_down = true;
 #if defined(GF_NETLINK_ENABLE)
-			temp[0] = GF_NET_EVENT_FB_BLACK;
-			sendnlmsg(temp);
+				temp[0] = GF_NET_EVENT_FB_BLACK;
+				sendnlmsg(temp);
 #elif defined(GF_FASYNC)
-			if (gf_dev->async)
-				kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+				if (gf_dev->async)
+					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
 #endif
+			}
 		}
 		break;
 
 	case DRM_PANEL_EVENT_UNBLANK:
 		pr_debug("%s: DRM_PANEL_EVENT_UNBLANK\n", __func__);
+		gf_dev->fb_black = 0;
 		if (gf_dev->device_available == 1) {
-			gf_dev->fb_black = 0;
 #if defined(GF_NETLINK_ENABLE)
 			temp[0] = GF_NET_EVENT_FB_UNBLACK;
 			sendnlmsg(temp);
@@ -869,11 +872,11 @@ static void goodix_register_panel_notifier_work(struct work_struct *work)
 			pr_info("%s: panel_event_notifier_register succeeded\n",
 				__func__);
 		}
-	} else if (gf_dev->panel_retry_count++ < 5) {
-		pr_info("%s: panel not ready, retrying (%d/5)\n", __func__,
+	} else if (gf_dev->panel_retry_count++ < 15) {
+		pr_info("%s: panel not ready, retrying (%d/15)\n", __func__,
 			gf_dev->panel_retry_count);
 		queue_delayed_work(gf_dev->screen_state_wq,
-				   &gf_dev->screen_state_dw, 5 * HZ);
+				   &gf_dev->screen_state_dw, 1 * HZ);
 	} else {
 		pr_err("%s: failed to register panel notifier after retries\n",
 		       __func__);
