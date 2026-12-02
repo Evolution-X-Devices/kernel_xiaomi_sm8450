@@ -59,14 +59,14 @@ static atomic_t charger_mode = ATOMIC_INIT(-1);
 #endif
 
 static struct mi_thermal_device mi_thermal_dev;
-static int screen_state = 0;
-static int screen_light = 0;
+static int screen_state = 1;
+static int screen_light = 1;
 #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
 static void *cookie_sec = NULL;
 static struct drm_panel *sec_panel;
 static int retry_count_sec = 10;
 #endif
-static int screen_last_status = 0;
+static int screen_last_status = 1;
 static void *cookie = NULL;
 
 static atomic_t temp_state = ATOMIC_INIT(0);
@@ -998,7 +998,7 @@ static void screen_state_check(struct work_struct *work)
 	struct device_node *node;
 	void *pvt_data = NULL;
 	int error = 0;
-	static int retry_count = 10;
+	static int retry_count = 15;
 
 	node = of_find_node_by_name(NULL, "thermal-screen");
 	if (!node) {
@@ -1027,7 +1027,7 @@ static void screen_state_check(struct work_struct *work)
 		       "%s:prim_panel is NULL Failed to register for panel events\n",
 		       __func__);
 		retry_count--;
-		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
+		queue_delayed_work(screen_state_wq, &screen_state_dw, 1 * HZ);
 	}
 #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
 	if (sec_panel) {
@@ -1065,7 +1065,7 @@ static int __init mi_thermal_interface_init(void)
 	screen_state_wq = create_singlethread_workqueue("screen_state_wq");
 	if (screen_state_wq) {
 		INIT_DELAYED_WORK(&screen_state_dw, screen_state_check);
-		queue_delayed_work(screen_state_wq, &screen_state_dw, 5 * HZ);
+		queue_delayed_work(screen_state_wq, &screen_state_dw, 1 * HZ);
 	}
 #endif
 
