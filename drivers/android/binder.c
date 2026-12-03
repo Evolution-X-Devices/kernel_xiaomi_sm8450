@@ -840,6 +840,7 @@ static bool binder_is_ui_rt_caller(const struct task_struct *tsk,
 	/* RenderThread of SystemUI or Launcher (when running RT) */
 	if (!strcmp(tsk->comm, "RenderThread"))
 		return is_rt_policy(tsk->policy) &&
+		       is_rt_policy(leader->policy) &&
 		       binder_is_ui_rt_proc(leader->comm);
 
 	/*
