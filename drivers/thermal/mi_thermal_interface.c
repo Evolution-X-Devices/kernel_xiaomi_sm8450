@@ -305,15 +305,14 @@ static ssize_t thermal_sconfig_store(struct device *dev,
 static ssize_t thermal_boost_show(struct device *dev,
 				  struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, boost_buf);
+	return snprintf(buf, PAGE_SIZE, "%s", boost_buf);
 }
 
 static ssize_t thermal_boost_store(struct device *dev,
 				   struct device_attribute *attr,
 				   const char *buf, size_t len)
 {
-	int ret;
-	ret = snprintf(boost_buf, BOOST_BUFFER_SIZE, buf);
+	snprintf(boost_buf, BOOST_BUFFER_SIZE, "%s", buf);
 	return len;
 }
 
@@ -385,14 +384,14 @@ static ssize_t thermal_board_sensor_temp_show(struct device *dev,
 					      struct device_attribute *attr,
 					      char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, board_sensor_temp);
+	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_temp);
 }
 
 static ssize_t thermal_board_sensor_temp_store(struct device *dev,
 					       struct device_attribute *attr,
 					       const char *buf, size_t len)
 {
-	snprintf(board_sensor_temp, BOARD__BUFFER_SIZE, buf);
+	snprintf(board_sensor_temp, BOARD__BUFFER_SIZE, "%s", buf);
 
 	return len;
 }
@@ -442,7 +441,7 @@ static ssize_t
 thermal_board_sensor_second_temp_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, board_sensor_second_temp);
+	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_second_temp);
 }
 
 static ssize_t
@@ -450,7 +449,7 @@ thermal_board_sensor_second_temp_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t len)
 {
-	snprintf(board_sensor_second_temp, BOARD__BUFFER_SIZE, buf);
+	snprintf(board_sensor_second_temp, BOARD__BUFFER_SIZE, "%s", buf);
 
 	return len;
 }
@@ -463,7 +462,7 @@ static ssize_t
 thermal_board_sensor_other_temp_show(struct device *dev,
 				     struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, board_sensor_other_temp);
+	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_other_temp);
 }
 
 static ssize_t
@@ -471,7 +470,7 @@ thermal_board_sensor_other_temp_store(struct device *dev,
 				      struct device_attribute *attr,
 				      const char *buf, size_t len)
 {
-	snprintf(board_sensor_other_temp, BOARD__BUFFER_SIZE, buf);
+	snprintf(board_sensor_other_temp, BOARD__BUFFER_SIZE, "%s", buf);
 
 	return len;
 }
@@ -492,14 +491,14 @@ static ssize_t thermal_ambient_sensor_temp_show(struct device *dev,
 						struct device_attribute *attr,
 						char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, ambient_sensor_temp);
+	return snprintf(buf, PAGE_SIZE, "%s", ambient_sensor_temp);
 }
 
 static ssize_t thermal_ambient_sensor_temp_store(struct device *dev,
 						 struct device_attribute *attr,
 						 const char *buf, size_t len)
 {
-	snprintf(ambient_sensor_temp, BOARD__BUFFER_SIZE, buf);
+	snprintf(ambient_sensor_temp, BOARD__BUFFER_SIZE, "%s", buf);
 
 	return len;
 }
@@ -511,7 +510,7 @@ static ssize_t
 thermal_board_sensor_charge_temp_show(struct device *dev,
 				      struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, board_sensor_charge_temp);
+	return snprintf(buf, PAGE_SIZE, "%s", board_sensor_charge_temp);
 }
 
 static ssize_t
@@ -519,7 +518,7 @@ thermal_board_sensor_charge_temp_store(struct device *dev,
 				       struct device_attribute *attr,
 				       const char *buf, size_t len)
 {
-	snprintf(board_sensor_charge_temp, BOARD__BUFFER_SIZE, buf);
+	snprintf(board_sensor_charge_temp, BOARD__BUFFER_SIZE, "%s", buf);
 
 	return len;
 }
@@ -1007,20 +1006,29 @@ static void screen_state_check(struct work_struct *work)
 	}
 
 	error = thermal_check_panel(node);
+	of_node_put(node);
 	if (prim_panel) {
 		if (!cookie) {
 			cookie = panel_event_notifier_register(
 				PANEL_EVENT_NOTIFICATION_PRIMARY,
 				PANEL_EVENT_NOTIFIER_CLIENT_THERMAL, prim_panel,
 				screen_state_for_thermal_callback, pvt_data);
-			if (IS_ERR(cookie))
+			if (IS_ERR(cookie)) {
 				printk(KERN_ERR
 				       "%s:Failed to register for prim_panel events\n",
 				       __func__);
-			else
+				cookie = NULL;
+				if (retry_count > 0) {
+					retry_count--;
+					queue_delayed_work(screen_state_wq,
+							   &screen_state_dw,
+							   1 * HZ);
+				}
+			} else {
 				printk(KERN_ERR
 				       "%s:prim_panel_event_notifier_register register succeed\n",
 				       __func__);
+			}
 		}
 	} else if (retry_count > 0) {
 		printk(KERN_ERR
@@ -1057,6 +1065,10 @@ static void screen_state_check(struct work_struct *work)
 #endif
 }
 
+#ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
+static bool usb_notifier_registered;
+#endif
+
 static int __init mi_thermal_interface_init(void)
 {
 	int result;
@@ -1084,6 +1096,8 @@ static int __init mi_thermal_interface_init(void)
 	if (result < 0) {
 		pr_err("usb online notifier registration error. return: %d\n",
 		       result);
+	} else {
+		usb_notifier_registered = true;
 	}
 #endif
 
@@ -1092,22 +1106,31 @@ static int __init mi_thermal_interface_init(void)
 
 static void __exit mi_thermal_interface_exit(void)
 {
+#ifdef CONFIG_MI_THERMAL_MULTI_CHARGE
+	if (usb_notifier_registered) {
+		power_supply_unreg_notifier(&usb_state.psy_nb);
+		usb_notifier_registered = false;
+	}
+	cancel_work_sync(&usb_state.usb_state_work);
+#endif
 #if defined(CONFIG_OF) && defined(CONFIG_DRM_PANEL)
 	if (screen_state_wq) {
 		cancel_delayed_work_sync(&screen_state_dw);
 		destroy_workqueue(screen_state_wq);
 	}
 
-	if (prim_panel && !IS_ERR(cookie)) {
+	if (prim_panel && !IS_ERR_OR_NULL(cookie)) {
 		panel_event_notifier_unregister(cookie);
+		cookie = NULL;
 	} else {
 		printk(KERN_ERR
 		       "%s:prim_panel_event_notifier_unregister falt\n",
 		       __func__);
 	}
 #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
-	if (sec_panel && !IS_ERR(cookie_sec)) {
+	if (sec_panel && !IS_ERR_OR_NULL(cookie_sec)) {
 		panel_event_notifier_unregister(cookie_sec);
+		cookie_sec = NULL;
 	} else {
 		printk(KERN_ERR "%s:sec_panel_event_notifier_unregister falt\n",
 		       __func__);
