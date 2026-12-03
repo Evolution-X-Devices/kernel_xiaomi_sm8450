@@ -1431,7 +1431,9 @@ static bool battery_chg_is_bypass_active(struct battery_chg_dev *bcdev)
 {
 	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct psy_state *usb_pst = &bcdev->psy_list[PSY_TYPE_USB];
+#if IS_ENABLED(CONFIG_MI_WIRELESS)
 	struct psy_state *wls_pst = &bcdev->psy_list[PSY_TYPE_WLS];
+#endif
 	int rc;
 
 	rc = read_property_id(bcdev, xm_pst, XM_PROP_SMART_CHG);
@@ -1442,9 +1444,11 @@ static bool battery_chg_is_bypass_active(struct battery_chg_dev *bcdev)
 	    usb_pst->prop[USB_ONLINE])
 		return true;
 
+#if IS_ENABLED(CONFIG_MI_WIRELESS)
 	if (!read_property_id(bcdev, wls_pst, WLS_ONLINE) &&
 	    wls_pst->prop[WLS_ONLINE])
 		return true;
+#endif
 
 	return false;
 }

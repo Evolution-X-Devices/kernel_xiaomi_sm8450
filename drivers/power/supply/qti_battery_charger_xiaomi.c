@@ -388,7 +388,7 @@ static ssize_t wls_debug_store(const struct class *c,
 	req_msg.hdr.opcode = pst->opcode_set;
 	
 	memset(req_msg.data, '\0', sizeof(req_msg.data));
-	strncpy(req_msg.data, buf, count);
+	memcpy(req_msg.data, buf, min(count, sizeof(req_msg.data) - 1));
 
 	rc = battery_chg_write(bcdev, &req_msg, sizeof(req_msg));
 	if (rc < 0)
@@ -539,16 +539,24 @@ static ssize_t verify_digest_store(const struct class *c,
 	char kbuf_2s[2 * BATTERY_DIGEST_LEN + 1] = {0};
 	int rc;
 	int i;
+	size_t copy_len;
+
+	if (!count)
+		return -EINVAL;
 
 	if (bcdev->support_2s_charging) {
 		memset(kbuf_2s, 0, sizeof(kbuf_2s));
-		strlcpy(kbuf_2s, buf, 2 * BATTERY_DIGEST_LEN + 1);
+		strscpy(kbuf_2s, buf, sizeof(kbuf_2s));
 		StringToHex(kbuf_2s, random_2s, &i);
 		rc = write_verify_digest_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
 				XM_PROP_VERIFY_DIGEST, random_2s);
 	} else {
+		copy_len = count;
+		if (buf[copy_len - 1] == '\n')
+			copy_len--;
+		copy_len = min(copy_len, sizeof(kbuf_1s) - 1);
 		memset(kbuf_1s, 0, sizeof(kbuf_1s));
-		strncpy(kbuf_1s, buf, count - 1);
+		memcpy(kbuf_1s, buf, copy_len);
 		StringToHex(kbuf_1s, random_1s, &i);
 		rc = write_verify_digest_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
 				XM_PROP_VERIFY_DIGEST, random_1s);
@@ -1459,13 +1467,16 @@ static ssize_t request_vdm_cmd_store(const struct class *c,
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
 	int cmd, ret;
-	unsigned char buffer[64];
-	unsigned char data[32];
-	int ccount;
+	unsigned char buffer[64] = {0};
+	unsigned char data[32] = {0};
+	int ccount = 0;
 
-	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+	ret = sscanf(buf, "%d,%63s", &cmd, buffer);
+	if (ret < 1)
+		return -EINVAL;
 
-	StringToHex(buffer, data, &ccount);
+	if (ret == 2)
+		StringToHex(buffer, data, &ccount);
 	usbpd_request_vdm_cmd(bcdev, cmd, (unsigned int *)data);
 	return count;
 }
