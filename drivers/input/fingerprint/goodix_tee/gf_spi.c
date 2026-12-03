@@ -624,7 +624,6 @@ static int gf_open(struct inode *inode, struct file *filp)
 		if (rc) {
 			dev_err(&gf_dev->spi->dev,
 				"Failed to request PWR GPIO. rc = %d\n", rc);
-			mutex_unlock(&device_list_lock);
 			err = -EPERM;
 			goto open_error1;
 		}
@@ -635,7 +634,6 @@ static int gf_open(struct inode *inode, struct file *filp)
 		if (rc) {
 			dev_err(&gf_dev->spi->dev,
 				"Failed to request RESET GPIO. rc = %d\n", rc);
-			mutex_unlock(&device_list_lock);
 			err = -EPERM;
 			goto open_error1;
 		}
@@ -646,7 +644,6 @@ static int gf_open(struct inode *inode, struct file *filp)
 		if (rc) {
 			dev_err(&gf_dev->spi->dev,
 				"Failed to request IRQ GPIO. rc = %d\n", rc);
-			mutex_unlock(&device_list_lock);
 			err = -EPERM;
 			goto open_error2;
 		}
@@ -685,6 +682,7 @@ open_error3:
 open_error2:
 	gpio_free(gf_dev->reset_gpio);
 open_error1:
+	mutex_unlock(&device_list_lock);
 	return err;
 }
 
@@ -703,7 +701,6 @@ static int gf_release(struct inode *inode, struct file *filp)
 {
 	struct gf_dev *gf_dev;
 	int status = 0;
-	bool last_user = false;
 	pr_debug("%s\n", __func__);
 	mutex_lock(&device_list_lock);
 	gf_dev = filp->private_data;
@@ -711,11 +708,12 @@ static int gf_release(struct inode *inode, struct file *filp)
 	gf_dev->users--;
 
 	if (!gf_dev->users) {
-		last_user = true;
 		pr_debug("disble_irq. irq = %d\n", gf_dev->irq);
 		gf_disable_irq(gf_dev);
 		/*power off the sensor*/
 		gf_dev->device_available = 0;
+		if (gf_dev->screen_state_wq)
+			cancel_delayed_work_sync(&gf_dev->screen_state_dw);
 		free_irq(gf_dev->irq, gf_dev);
 		gpio_free(gf_dev->irq_gpio);
 		gpio_free(gf_dev->reset_gpio);
@@ -726,8 +724,6 @@ static int gf_release(struct inode *inode, struct file *filp)
 	}
 
 	mutex_unlock(&device_list_lock);
-	if (last_user && gf_dev->screen_state_wq)
-		cancel_delayed_work_sync(&gf_dev->screen_state_dw);
 	return status;
 }
 
@@ -822,15 +818,17 @@ static void goodix_screen_state_for_fingerprint_callback(
 
 	case DRM_PANEL_EVENT_UNBLANK:
 		pr_debug("%s: DRM_PANEL_EVENT_UNBLANK\n", __func__);
-		gf_dev->fb_black = 0;
-		if (gf_dev->device_available == 1) {
+		if (gf_dev->fb_black) {
+			gf_dev->fb_black = 0;
+			if (gf_dev->device_available == 1) {
 #if defined(GF_NETLINK_ENABLE)
-			temp[0] = GF_NET_EVENT_FB_UNBLACK;
-			sendnlmsg(temp);
+				temp[0] = GF_NET_EVENT_FB_UNBLACK;
+				sendnlmsg(temp);
 #elif defined(GF_FASYNC)
-			if (gf_dev->async)
-				kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
+				if (gf_dev->async)
+					kill_fasync(&gf_dev->async, SIGIO, POLL_IN);
 #endif
+			}
 		}
 		break;
 
@@ -871,8 +869,11 @@ static void goodix_register_panel_notifier_work(struct work_struct *work)
 		} else {
 			pr_info("%s: panel_event_notifier_register succeeded\n",
 				__func__);
+			return;
 		}
-	} else if (gf_dev->panel_retry_count++ < 15) {
+	}
+
+	if (gf_dev->panel_retry_count++ < 15) {
 		pr_info("%s: panel not ready, retrying (%d/15)\n", __func__,
 			gf_dev->panel_retry_count);
 		queue_delayed_work(gf_dev->screen_state_wq,
