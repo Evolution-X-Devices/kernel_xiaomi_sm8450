@@ -715,7 +715,7 @@ static int device_prepare(struct fpc1020_data *fpc1020, bool enable)
 #ifndef FPC_DRM_INTERFACE_WA
 		if (fpc1020->screen_state_wq) {
 			queue_delayed_work(fpc1020->screen_state_wq,
-					   &fpc1020->screen_state_dw, 5 * HZ);
+					   &fpc1020->screen_state_dw, 0);
 			pr_info("%s:queue_delayed_work\n", __func__);
 		}
 #endif
@@ -1088,12 +1088,18 @@ static void fpc_screen_state_for_fingerprint_callback(
 			pr_info("%s:exit\n", __func__);
 			break;
 		case DRM_PANEL_EVENT_BLANK:
-			pr_info("%s:DRM_PANEL_EVENT_BLANK\n", __func__);
+		case DRM_PANEL_EVENT_BLANK_LP:
+			pr_info("%s:DRM_PANEL_EVENT_BLANK(%d)\n", __func__,
+				notification->notif_type);
 			mutex_lock(&fpc1020->fb_lock);
-			fpc1020->fb_black = true;
-			mutex_unlock(&fpc1020->fb_lock);
-			sysfs_notify(&fpc1020->dev->kobj, NULL,
-				     dev_attr_screen.attr.name);
+			if (!fpc1020->fb_black) {
+				fpc1020->fb_black = true;
+				mutex_unlock(&fpc1020->fb_lock);
+				sysfs_notify(&fpc1020->dev->kobj, NULL,
+					     dev_attr_screen.attr.name);
+			} else {
+				mutex_unlock(&fpc1020->fb_lock);
+			}
 			pr_info("%s:exit\n", __func__);
 			break;
 		default:
@@ -1116,6 +1122,7 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 	}
 
 	error = fpc_check_panel(node);
+	of_node_put(node);
 	if (active_panel) {
 		pr_info("success to get active panel, retry times = %d",
 			retry_count);
@@ -1126,22 +1133,27 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 				active_panel,
 				fpc_screen_state_for_fingerprint_callback,
 				(void *)fpc1020);
-			if (IS_ERR(cookie))
+			if (IS_ERR(cookie)) {
 				pr_err("%s:Failed to register for active_panel events\n",
 				       __func__);
-			else
+				cookie = NULL;
+			} else {
 				pr_info("%s:active_panel_event_notifier_register register succeed\n",
 					__func__);
-		}
-	} else {
-		pr_err("Failed to register panel notifier, try again\n");
-		if (retry_count++ < 5) {
-			queue_delayed_work(fpc1020->screen_state_wq,
-					   &fpc1020->screen_state_dw, 5 * HZ);
+				return;
+			}
 		} else {
-			pr_err("Failed to register panel notifier, not try\n");
+			return;
 		}
-		return;
+	}
+
+	if (retry_count++ < 15) {
+		pr_info("Failed to register panel notifier, retrying (%d/15)\n",
+			retry_count);
+		queue_delayed_work(fpc1020->screen_state_wq,
+				   &fpc1020->screen_state_dw, 1 * HZ);
+	} else {
+		pr_err("Failed to register panel notifier, not try\n");
 	}
 }
 
