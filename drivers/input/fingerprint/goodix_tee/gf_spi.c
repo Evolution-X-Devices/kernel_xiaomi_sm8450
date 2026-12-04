@@ -714,6 +714,11 @@ static int gf_release(struct inode *inode, struct file *filp)
 		gf_dev->device_available = 0;
 		if (gf_dev->screen_state_wq)
 			cancel_delayed_work_sync(&gf_dev->screen_state_dw);
+		if (!IS_ERR_OR_NULL(cookie)) {
+			panel_event_notifier_unregister(cookie);
+			cookie = NULL;
+			active_panel = NULL;
+		}
 		free_irq(gf_dev->irq, gf_dev);
 		gpio_free(gf_dev->irq_gpio);
 		gpio_free(gf_dev->reset_gpio);

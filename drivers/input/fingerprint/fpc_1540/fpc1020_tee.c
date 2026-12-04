@@ -126,6 +126,7 @@ struct fpc1020_data {
 	//struct notifier_block fb_notifier;
 	struct workqueue_struct *screen_state_wq;
 	struct delayed_work screen_state_dw;
+	int panel_retry_count;
 	bool fb_black;
 	struct mutex fb_lock;
 	bool wait_finger_down;
@@ -714,12 +715,26 @@ static int device_prepare(struct fpc1020_data *fpc1020, bool enable)
 		dev_dbg(dev, "fpc power on success. \n");
 #ifndef FPC_DRM_INTERFACE_WA
 		if (fpc1020->screen_state_wq) {
+			fpc1020->panel_retry_count = 0;
 			queue_delayed_work(fpc1020->screen_state_wq,
 					   &fpc1020->screen_state_dw, 0);
 			pr_info("%s:queue_delayed_work\n", __func__);
 		}
 #endif
 	} else if (!enable && fpc1020->prepared) {
+		fpc1020->prepared = false;
+#ifndef FPC_DRM_INTERFACE_WA
+		if (fpc1020->screen_state_wq) {
+			cancel_delayed_work_sync(&fpc1020->screen_state_dw);
+			pr_info("%s:cancel_delayed_work_sync\n", __func__);
+		}
+		if (!IS_ERR_OR_NULL(cookie)) {
+			panel_event_notifier_unregister(cookie);
+			cookie = NULL;
+			active_panel = NULL;
+			pr_info("%s:panel_event_notifier_unregister\n", __func__);
+		}
+#endif
 		rc = irq_setup(fpc1020, false);
 
 		if (rc) {
@@ -744,12 +759,6 @@ static int device_prepare(struct fpc1020_data *fpc1020, bool enable)
 				goto exit;
 			}
 		}
-#ifndef FPC_DRM_INTERFACE_WA
-		if (fpc1020->screen_state_wq) {
-			cancel_delayed_work_sync(&fpc1020->screen_state_dw);
-			pr_info("%s:cancel_delayed_work_sync\n", __func__);
-		}
-#endif
 	exit:
 		fpc1020->prepared = false;
 	} else {
@@ -1113,8 +1122,11 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 	struct fpc1020_data *fpc1020 =
 		container_of(work, struct fpc1020_data, screen_state_dw.work);
 	int error = 0;
-	static int retry_count = 0;
 	struct device_node *node;
+
+	if (!fpc1020->prepared || !IS_ERR_OR_NULL(cookie))
+		return;
+
 	node = of_find_node_by_name(NULL, "fingerprint-screen");
 	if (!node) {
 		pr_err("%s ERROR: Cannot find node with panel!", __func__);
@@ -1125,7 +1137,7 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 	of_node_put(node);
 	if (active_panel) {
 		pr_info("success to get active panel, retry times = %d",
-			retry_count);
+			fpc1020->panel_retry_count);
 		if (!cookie) {
 			cookie = panel_event_notifier_register(
 				PANEL_EVENT_NOTIFICATION_PRIMARY,
@@ -1134,8 +1146,8 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 				fpc_screen_state_for_fingerprint_callback,
 				(void *)fpc1020);
 			if (IS_ERR(cookie)) {
-				pr_err("%s:Failed to register for active_panel events\n",
-				       __func__);
+				pr_err("%s:Failed to register for active_panel events: %ld\n",
+				       __func__, PTR_ERR(cookie));
 				cookie = NULL;
 			} else {
 				pr_info("%s:active_panel_event_notifier_register register succeed\n",
@@ -1147,9 +1159,9 @@ static void fpc_register_panel_notifier_work(struct work_struct *work)
 		}
 	}
 
-	if (retry_count++ < 15) {
+	if (fpc1020->panel_retry_count++ < 15) {
 		pr_info("Failed to register panel notifier, retrying (%d/15)\n",
-			retry_count);
+			fpc1020->panel_retry_count);
 		queue_delayed_work(fpc1020->screen_state_wq,
 				   &fpc1020->screen_state_dw, 1 * HZ);
 	} else {
@@ -1293,6 +1305,7 @@ static int fpc1020_probe(struct platform_device *pdev)
 	}
 	fpc1020->fb_black = false;
 	fpc1020->wait_finger_down = false;
+	fpc1020->panel_retry_count = 0;
 	//rc = hw_reset(fpc1020);
 
 	dev_info(dev, "%s: ok\n", __func__);
@@ -1315,15 +1328,16 @@ static int fpc1020_remove(struct platform_device *pdev)
 
 #ifndef FPC_DRM_INTERFACE_WA
 	if (fpc1020->screen_state_wq) {
+		cancel_delayed_work_sync(&fpc1020->screen_state_dw);
 		destroy_workqueue(fpc1020->screen_state_wq);
+		fpc1020->screen_state_wq = NULL;
 	}
 
-	if (active_panel && !IS_ERR(cookie)) {
+	if (!IS_ERR_OR_NULL(cookie)) {
 		panel_event_notifier_unregister(cookie);
+		cookie = NULL;
+		active_panel = NULL;
 		pr_info("%s:panel_event_notifier_unregister\n", __func__);
-	} else {
-		pr_err("%s:active_panel_event_notifier_unregister falt\n",
-		       __func__);
 	}
 #endif
 	sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
