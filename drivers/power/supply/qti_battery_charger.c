@@ -30,7 +30,7 @@
 #if defined(CONFIG_DRM_PANEL)
 static struct drm_panel *active_panel,*active_panel_sec;
 static void *cookie = NULL, *cookie1=NULL;
-static int blank_state = 1, sec_blank_state = 1;
+static int blank_state = 0, sec_blank_state = 0;
 #endif
 
 #include "qti_battery_charger.h"
@@ -2956,7 +2956,7 @@ static void xm_batt_update_work(struct work_struct *work)
 	if (state)
 		interval = BATT_UPDATE_PERIOD_20S;
 
-	pr_err("batt_update_work: batt_temp:%d blank_state:%d\n",
+	pr_debug("batt_update_work: batt_temp:%d blank_state:%d\n",
 		pst->prop[XM_PROP_THERMAL_TEMP] * 100, state);
 	schedule_delayed_work(&bcdev->batt_update_work, interval * HZ);
 }
