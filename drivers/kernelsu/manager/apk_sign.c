@@ -20,6 +20,7 @@
 #endif
 
 #include "manager/apk_sign.h"
+#include "manager/manager_sign.h"
 #include "uapi/app_profile.h"
 #include "klog.h" // IWYU pragma: keep
 
@@ -328,7 +329,26 @@ int get_pkg_from_apk_dir_path(char *pkg, const char *path)
 	return 0;
 }
 
+static const struct {
+	unsigned size;
+	const char *sha256;
+} manager_sign_keys[] = {
+	{ EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH }, // KernelSU-Next
+#ifdef CONFIG_KSU_MULTI_MANAGER
+	{ EXPECTED_SIZE_OFFICIAL, EXPECTED_HASH_OFFICIAL }, // tiann/KernelSU
+	{ EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, // BakaSU (ReSukiSU)
+	{ EXPECTED_SIZE_SUKISU, EXPECTED_HASH_SUKISU }, // SukiSU Nova / Ultra
+#endif
+};
+
 bool is_manager_apk(char *path)
 {
-	return check_v2_signature(path, EXPECTED_MANAGER_SIZE, EXPECTED_MANAGER_HASH);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(manager_sign_keys); i++) {
+		if (check_v2_signature(path, manager_sign_keys[i].size,
+				       manager_sign_keys[i].sha256))
+			return true;
+	}
+	return false;
 }
