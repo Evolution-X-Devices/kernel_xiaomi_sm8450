@@ -534,7 +534,7 @@ static ssize_t verify_digest_store(const struct class *c,
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
 	u8 random_1s[BATTERY_DIGEST_LEN + 1] = {0};
-	char kbuf_1s[70] = {0};
+	char kbuf_1s[2 * BATTERY_DIGEST_LEN + 1] = {0};
 	u8 random_2s[BATTERY_DIGEST_LEN + 1] = {0};
 	char kbuf_2s[2 * BATTERY_DIGEST_LEN + 1] = {0};
 	int rc;
