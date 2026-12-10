@@ -30,7 +30,7 @@
 #if defined(CONFIG_DRM_PANEL)
 static struct drm_panel *active_panel,*active_panel_sec;
 static void *cookie = NULL, *cookie1=NULL;
-static int blank_state = 0, sec_blank_state = 0;
+static int blank_state = 0, sec_blank_state = 1;
 #endif
 
 #include "qti_battery_charger.h"
