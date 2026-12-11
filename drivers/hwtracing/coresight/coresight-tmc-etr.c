@@ -1322,6 +1322,14 @@ static int tmc_enable_etr_sink_sysfs(struct coresight_device *csdev)
 		return PTR_ERR(sysfs_buf);
 
 	spin_lock_irqsave(&drvdata->spinlock, flags);
+	/*
+	 * Since the sysfs buffer allocation and the hardware enablement is not
+	 * in the same critical region, it's possible to race with the perf.
+	 */
+	if (drvdata->mode == CS_MODE_PERF) {
+		ret = -EBUSY;
+		goto unlock_out;
+	}
 
 	if ((drvdata->out_mode == TMC_ETR_OUT_MODE_MEM) ||
 		(drvdata->out_mode == TMC_ETR_OUT_MODE_USB &&
