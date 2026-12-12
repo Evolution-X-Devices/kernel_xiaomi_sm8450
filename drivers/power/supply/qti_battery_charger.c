@@ -1429,15 +1429,18 @@ static int battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
 #ifndef CONFIG_MI_CHARGER_M81
 static bool battery_chg_is_bypass_active(struct battery_chg_dev *bcdev)
 {
-	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
 	struct psy_state *usb_pst = &bcdev->psy_list[PSY_TYPE_USB];
 #if IS_ENABLED(CONFIG_MI_WIRELESS)
 	struct psy_state *wls_pst = &bcdev->psy_list[PSY_TYPE_WLS];
 #endif
-	int rc;
 
-	rc = read_property_id(bcdev, xm_pst, XM_PROP_SMART_CHG);
-	if (rc < 0 || !(xm_pst->prop[XM_PROP_SMART_CHG] & BIT(1)))
+	/*
+	 * Only report bypass when we asked for it. The SMART_CHG status mask
+	 * cannot be used here: on some devices (zeus) the firmware keeps bit 1
+	 * set while it is charging normally, which showed "not charging" and
+	 * the battery defender shield on every charge.
+	 */
+	if (!bcdev->bypass_requested)
 		return false;
 
 	if (!read_property_id(bcdev, usb_pst, USB_ONLINE) &&
@@ -2585,6 +2588,8 @@ static ssize_t charging_enabled_store(const struct class *c,
 	if (rc < 0)
 		return rc;
 
+	bcdev->bypass_requested = !val;
+
 	if (bcdev->psy_list[PSY_TYPE_BATTERY].psy)
 		power_supply_changed(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
 
@@ -2625,15 +2630,8 @@ static ssize_t charging_enabled_show(const struct class *c,
 						battery_class);
 	bool val;
 #ifndef CONFIG_MI_CHARGER_M81
-	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
-	int rc;
-
-	/* Reads back a status mask: bit 1 = navigation mode active */
-	rc = read_property_id(bcdev, pst, XM_PROP_SMART_CHG);
-	if (rc < 0)
-		return rc;
-
-	val = !(pst->prop[XM_PROP_SMART_CHG] & BIT(1));
+	/* See battery_chg_is_bypass_active(): the status mask is not reliable */
+	val = !bcdev->bypass_requested;
 #else
 	val = !bcdev->restrict_chg_en && bcdev->restrict_fcc_ua;
 #endif
