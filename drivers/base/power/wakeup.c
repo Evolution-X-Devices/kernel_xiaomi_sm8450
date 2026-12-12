@@ -588,53 +588,59 @@ static void wakeup_source_activate(struct wakeup_source *ws)
 }
 
 #ifdef CONFIG_BOEFFLA_WL_BLOCKER
-// AP: Function to check if a wakelock is on the wakelock blocker list
-static bool check_for_block(struct wakeup_source *ws)
+/* Pure predicate, no side effects: safe for the diagnostic walkers, which run
+ * under SRCU without ws->lock. */
+static bool wl_blocker_listed(struct wakeup_source *ws)
 {
-	char wakelock_name[52] = {0};
+	char needle[128];
 	int length;
+
+	if (!ws || !wl_blocker_active)
+		return false;
+
+	/* Whole ';'-delimited token. The search string is delimited at both
+	 * ends, so ";name;" matches the first and last entry too. */
+	length = strlen(ws->name);
+	if (length < 1 || (size_t)length + 3 > sizeof(needle))
+		return false;	/* over-long name: fail safe, do not block */
+
+	scnprintf(needle, sizeof(needle), ";%s;", ws->name);
+
+	return strstr(list_wl_search, needle) != NULL;
+}
+
+// AP: Function to check if a wakelock is on the wakelock blocker list
+static bool check_for_block(struct wakeup_source *ws, bool hard)
+{
+	if (!ws)
+		return false;
 
 	// if debug mode on, print every wakelock requested
 	if (wl_blocker_debug)
 		printk("Boeffla WL blocker: %s requested\n", ws->name);
 
-	// if there is no list of wakelocks to be blocked, exit without futher checking
-	if (!wl_blocker_active)
+	/* A hard event is a system wake signal (power key, wake IRQ) that must
+	 * abort an in-flight suspend. Never block one, whatever the list says. */
+	if (hard)
 		return false;
 
-	// only if ws structure is valid
-	if (ws)
-	{
-		// wake lock names handled have maximum length=50 and minimum=1
-		length = strlen(ws->name);
-		if ((length > 50) || (length < 1))
-			return false;
+	if (!wl_blocker_listed(ws))
+		return false;
 
-		// check if wakelock is in wake lock list to be blocked
-		sprintf(wakelock_name, ";%s;", ws->name);
+	// wake lock is in list, print it if debug mode on
+	if (wl_blocker_debug)
+		printk("Boeffla WL blocker: %s blocked\n", ws->name);
 
-		if(strstr(list_wl_search, wakelock_name) == NULL)
-			return false;
+	// if it is currently active, deactivate it immediately + log in debug mode
+	if (ws->active) {
+		wakeup_source_deactivate(ws);
 
-		// wake lock is in list, print it if debug mode on
 		if (wl_blocker_debug)
-			printk("Boeffla WL blocker: %s blocked\n", ws->name);
-
-		// if it is currently active, deactivate it immediately + log in debug mode
-		if (ws->active)
-		{
-			wakeup_source_deactivate(ws);
-
-			if (wl_blocker_debug)
-				printk("Boeffla WL blocker: %s killed\n", ws->name);
-		}
-
-		// finally block it
-		return true;
+			printk("Boeffla WL blocker: %s killed\n", ws->name);
 	}
 
-	// there was no valid ws structure, do not block by default
-	return false;
+	// finally block it
+	return true;
 }
 #endif
 
@@ -645,6 +651,10 @@ static bool check_for_block(struct wakeup_source *ws)
  */
 static void wakeup_source_report_event(struct wakeup_source *ws, bool hard)
 {
+#ifdef CONFIG_BOEFFLA_WL_BLOCKER
+	if (check_for_block(ws, hard))	// AP: check if wakelock is on wakelock blocker list
+		return;
+#endif
 	ws->event_count++;
 	/* This is racy, but the counter is approximate anyway. */
 	if (events_check_enabled)
@@ -655,20 +665,6 @@ static void wakeup_source_report_event(struct wakeup_source *ws, bool hard)
 
 	if (hard)
 		pm_system_wakeup();
-#ifdef CONFIG_BOEFFLA_WL_BLOCKER
-	if (!check_for_block(ws))	// AP: check if wakelock is on wakelock blocker list
-	{
-#endif
-		ws->event_count++;
-		/* This is racy, but the counter is approximate anyway. */
-		if (events_check_enabled)
-			ws->wakeup_count++;
-
-		if (!ws->active)
-			wakeup_source_activate(ws);
-#ifdef CONFIG_BOEFFLA_WL_BLOCKER
-	}
-#endif
 }
 
 /**
@@ -877,6 +873,12 @@ void pm_wakeup_ws_event(struct wakeup_source *ws, unsigned int msec, bool hard)
 
 	wakeup_source_report_event(ws, hard);
 
+#ifdef CONFIG_BOEFFLA_WL_BLOCKER
+	/* Blocked: the source was not activated, so there is nothing to expire */
+	if (!ws->active)
+		goto unlock;
+#endif
+
 	if (!msec) {
 		wakeup_source_deactivate(ws);
 		goto unlock;
@@ -958,12 +960,12 @@ void pm_print_active_wakeup_sources(void)
 	list_for_each_entry_rcu_locked(ws, &wakeup_sources, entry) {
 		if (ws->active) {
 			pm_pr_dbg("active wakeup source: %s\n", ws->name);
-			active = 1;
-			pr_info("active wakeup source: %s\n", ws->name);
 #ifdef CONFIG_BOEFFLA_WL_BLOCKER
-			if (!check_for_block(ws))	// AP: check if wakelock is on wakelock blocker list
+			/* Report path: use the predicate, not check_for_block()
+			 * -- that deactivates the source without ws->lock. */
+			if (!wl_blocker_listed(ws))
 #endif
-				active = 1;
+			active = 1;
 		} else if (!active &&
 			   (!last_activity_ws ||
 			    ktime_to_ns(ws->last_time) >
@@ -1018,8 +1020,8 @@ EXPORT_SYMBOL_GPL(pm_wakeup_pending);
 
 void pm_system_wakeup(void)
 {
-	atomic_inc(&pm_abort_suspend);
-	s2idle_wake();
+	if (atomic_inc_return_relaxed(&pm_abort_suspend) == 1)
+		s2idle_wake();
 }
 EXPORT_SYMBOL_GPL(pm_system_wakeup);
 
