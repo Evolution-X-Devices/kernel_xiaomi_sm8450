@@ -108,6 +108,8 @@ EOF
         ] + [fragment for fragment in build_config_fragments] + [
             "build.config.msm.common",
             "build.config.msm.perf",
+            # Must come after build.config.msm.perf: overrides waipio_perf.config
+            "//vendor/xiaomi/sm8450-kernel:build.config.msm.xiaomi_device",
         ],
     )
 

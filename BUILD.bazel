@@ -38,6 +38,8 @@ load(
     "get_kunit_modules_list",
 )
 load(":msm_platforms.bzl", "define_msm_platforms")
+load(":xiaomi_device.bzl", "xiaomi_device_build_config")
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 
 package(
     default_visibility = [
@@ -2682,5 +2684,21 @@ pkg_zip(
         ":test_mappings",
     ],
     out = "test_mappings.zip",
+    visibility = ["//visibility:public"],
+)
+
+# The Android build passes PRODUCT_DEVICE here (TARGET_KERNEL_BAZEL_FLAGS)
+# so that a device can add its own defconfig fragment on top of the shared
+# waipio_perf.config: arch/arm64/configs/vendor/xiaomi/<device>.config
+string_flag(
+    name = "target_product",
+    build_setting_default = "",
+    visibility = ["//visibility:public"],
+)
+
+xiaomi_device_build_config(
+    name = "build.config.msm.xiaomi_device",
+    fragments = glob(["arch/arm64/configs/vendor/xiaomi/*.config"]),
+    target_product = ":target_product",
     visibility = ["//visibility:public"],
 )
