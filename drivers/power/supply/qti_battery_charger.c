@@ -1352,16 +1352,35 @@ static int __battery_psy_set_charge_current(struct battery_chg_dev *bcdev,
 }
 
 #ifndef CONFIG_MI_CHARGER_M81
+/* mi_thermald levels from here on are always honoured, even with charge boost */
+#define CHARGE_BOOST_MAX_LEVEL		14
+
 static int battery_psy_apply_thermal_limit_locked(struct battery_chg_dev *bcdev)
 {
-	int effective = bcdev->curr_thermal_level > bcdev->user_thermal_level ?
-			bcdev->curr_thermal_level : bcdev->user_thermal_level;
-	int rc;
+	int level = bcdev->curr_thermal_level;
+	int effective, rc;
+
+	if (bcdev->charge_boost && level < CHARGE_BOOST_MAX_LEVEL)
+		level = 0;
+
+	effective = max(level, bcdev->user_thermal_level);
 
 	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
 				BATT_CHG_CTRL_LIM, effective);
 	if (rc < 0)
 		pr_err("Failed to set ccl:%d, rc=%d\n", effective, rc);
+
+	return rc;
+}
+
+int battery_chg_set_charge_boost(struct battery_chg_dev *bcdev, bool enable)
+{
+	int rc;
+
+	mutex_lock(&bcdev->thermal_lock);
+	bcdev->charge_boost = enable;
+	rc = battery_psy_apply_thermal_limit_locked(bcdev);
+	mutex_unlock(&bcdev->thermal_lock);
 
 	return rc;
 }

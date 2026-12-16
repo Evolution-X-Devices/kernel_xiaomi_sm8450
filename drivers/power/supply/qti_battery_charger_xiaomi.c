@@ -4736,6 +4736,11 @@ static ssize_t sport_mode_store(const struct class *c,
 	int val;
 	if (kstrtoint(buf, 10, &val))
 		return -EINVAL;
+#ifndef CONFIG_MI_CHARGER_M81
+	rc = battery_chg_set_charge_boost(bcdev, val > 0);
+	if (rc < 0)
+		return rc;
+#endif
 	rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
 				XM_PROP_SPORT_MODE, val);
 	if (rc < 0)

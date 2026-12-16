@@ -667,6 +667,7 @@ struct battery_chg_dev {
 	struct notifier_block chg_nb;
 	struct mutex thermal_lock;
 	int user_thermal_level;
+	bool charge_boost;
 #endif /* !#ifndef CONFIG_MI_CHARGER_M81 */
 };
 
@@ -679,3 +680,7 @@ extern struct srcu_notifier_head charger_notifier;
 extern int charger_reg_notifier(struct notifier_block *nb);
 extern int charger_unreg_notifier(struct notifier_block *nb);
 extern int charger_notifier_call_cnain(unsigned long event,int val);
+
+#ifndef CONFIG_MI_CHARGER_M81
+int battery_chg_set_charge_boost(struct battery_chg_dev *bcdev, bool enable);
+#endif
