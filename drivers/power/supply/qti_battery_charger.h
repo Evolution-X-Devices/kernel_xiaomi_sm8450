@@ -624,6 +624,7 @@ struct battery_chg_dev {
 	u32				boost_mode;
 	u32				thermal_fcc_step;
 	bool				restrict_chg_en;
+	bool				bypass_requested;
 	u8				chg_ctrl_start_thr;
 	u8				chg_ctrl_end_thr;
 	bool				chg_ctrl_en;
