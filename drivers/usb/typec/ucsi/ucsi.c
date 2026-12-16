@@ -842,7 +842,7 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 
 static int ucsi_check_connection(struct ucsi_connector *con)
 {
-	u8 prev_flags = con->status.flags;
+	u16 prev_flags = con->status.flags;
 	u64 command;
 	int ret;
 
