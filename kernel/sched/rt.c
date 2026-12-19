@@ -2542,6 +2542,15 @@ static void pull_rt_task(struct rq *this_rq)
 			if (p->prio < src_rq->curr->prio)
 				goto skip;
 
+			/*
+			 * Do not pull an RT task onto a lower-capacity CPU that
+			 * cannot satisfy its uclamp.min capacity requirement.
+			 */
+			if (sched_asym_cpucap_active() &&
+			    !rt_task_fits_capacity(p, this_cpu) &&
+			    capacity_orig_of(this_cpu) < capacity_orig_of(src_rq->cpu))
+				goto skip;
+
 			if (is_migration_disabled(p)) {
 				push_task = get_push_task(src_rq);
 			} else {

@@ -4,6 +4,7 @@
  * Copyright (c) 2022-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  */
 
+#include <linux/sched/rt.h>
 #include <trace/hooks/sched.h>
 
 #include "walt.h"
@@ -92,14 +93,41 @@ int sched_long_running_rt_task_ms_handler(struct ctl_table *table, int write,
 	return ret;
 }
 
-static void walt_rt_energy_aware_wake_cpu(struct task_struct *task, struct cpumask *lowest_mask,
-					  int ret, int *best_cpu)
+#ifdef CONFIG_UCLAMP_TASK
+static inline unsigned long walt_rt_task_uclamp_min(struct task_struct *p)
+{
+	unsigned int min_cap = uclamp_eff_value(p, UCLAMP_MIN);
+	unsigned int max_cap = uclamp_eff_value(p, UCLAMP_MAX);
+
+	return min(min_cap, max_cap);
+}
+
+static inline bool walt_rt_task_fits_capacity(struct task_struct *p, int cpu)
+{
+	return capacity_orig_of(cpu) >= walt_rt_task_uclamp_min(p);
+}
+#else
+static inline unsigned long walt_rt_task_uclamp_min(struct task_struct *p)
+{
+	return 0;
+}
+
+static inline bool walt_rt_task_fits_capacity(struct task_struct *p, int cpu)
+{
+	return true;
+}
+#endif
+
+static void __walt_rt_energy_aware_wake_cpu(struct task_struct *task,
+					    struct cpumask *lowest_mask,
+					    int *best_cpu,
+					    unsigned long tutil,
+					    bool check_fit)
 {
 	int cpu;
 	unsigned long util, best_cpu_util = ULONG_MAX;
 	unsigned long best_cpu_util_cum = ULONG_MAX;
 	unsigned long util_cum;
-	unsigned long tutil = task_util(task);
 	unsigned int best_idle_exit_latency = UINT_MAX;
 	unsigned int cpu_idle_exit_latency = UINT_MAX;
 	bool boost_on_big = rt_boost_on_big();
@@ -107,12 +135,6 @@ static void walt_rt_energy_aware_wake_cpu(struct task_struct *task, struct cpuma
 	int order_index = (boost_on_big && num_sched_clusters > 1) ? 1 : 0;
 	int end_index = 0;
 	bool best_cpu_lt = true;
-
-	if (unlikely(walt_disabled))
-		return;
-
-	if (!ret)
-		return; /* No targets found */
 
 	rcu_read_lock();
 
@@ -132,6 +154,9 @@ static void walt_rt_energy_aware_wake_cpu(struct task_struct *task, struct cpuma
 				continue;
 
 			if (sched_cpu_high_irqload(cpu))
+				continue;
+
+			if (check_fit && !walt_rt_task_fits_capacity(task, cpu))
 				continue;
 
 			if (__cpu_overutilized(cpu, tutil))
@@ -200,37 +225,49 @@ static void walt_rt_energy_aware_wake_cpu(struct task_struct *task, struct cpuma
 	rcu_read_unlock();
 }
 
-#ifdef CONFIG_UCLAMP_TASK
-static inline bool walt_rt_task_fits_capacity(struct task_struct *p, int cpu)
+static void walt_rt_energy_aware_wake_cpu(struct task_struct *task,
+					  struct cpumask *lowest_mask,
+					  int ret, int *best_cpu)
 {
-	unsigned int min_cap;
-	unsigned int max_cap;
-	unsigned int cpu_cap;
+	unsigned long raw_tutil;
+	unsigned long uclamp_tutil;
 
-	min_cap = uclamp_eff_value(p, UCLAMP_MIN);
-	max_cap = uclamp_eff_value(p, UCLAMP_MAX);
+	if (unlikely(walt_disabled) || !ret)
+		return;
 
-	cpu_cap = capacity_orig_of(cpu);
+	raw_tutil = task_util(task);
+	uclamp_tutil = max_t(unsigned long, raw_tutil,
+			     walt_rt_task_uclamp_min(task));
 
-	return cpu_cap >= min(min_cap, max_cap);
+	__walt_rt_energy_aware_wake_cpu(task, lowest_mask, best_cpu,
+					uclamp_tutil, true);
+	if (*best_cpu == -1 && uclamp_tutil != raw_tutil)
+		__walt_rt_energy_aware_wake_cpu(task, lowest_mask, best_cpu,
+						raw_tutil, true);
+	if (*best_cpu == -1)
+		__walt_rt_energy_aware_wake_cpu(task, lowest_mask, best_cpu,
+						raw_tutil, false);
 }
-#else
-static inline bool walt_rt_task_fits_capacity(struct task_struct *p, int cpu)
-{
-	return true;
-}
-#endif
 
 /*
  * walt specific should_honor_rt_sync (see rt.c).  this will honor
- * the sync flag regardless of whether the current waker is cfs or rt
+ * the sync flag regardless of whether the current waker is cfs or rt,
+ * unless the woken RT task would preempt a running lower-priority RT task.
  */
 static inline bool walt_should_honor_rt_sync(struct rq *rq, struct task_struct *p,
 					     bool sync)
 {
-	return sync &&
-		p->prio <= rq->rt.highest_prio.next &&
-		rq->rt.rt_nr_running <= 2;
+	struct task_struct *curr;
+
+	if (!sync || p->prio > rq->rt.highest_prio.next ||
+	    rq->rt.rt_nr_running > 2)
+		return false;
+
+	curr = READ_ONCE(rq->curr);
+	if (curr && rt_task(curr) && p->prio < curr->prio)
+		return false;
+
+	return true;
 }
 
 enum rt_fastpaths {
@@ -267,22 +304,23 @@ static void walt_select_task_rq_rt(void *unused, struct task_struct *task, int c
 	this_cpu_rq = cpu_rq(this_cpu);
 	wts = (struct walt_task_struct *) task->android_vendor_data1;
 
+	*new_cpu = cpu; /* previous CPU as back up */
+	rq = cpu_rq(cpu);
+
+	rcu_read_lock();
 	/*
 	 * Respect the sync flag as long as the task can run on this CPU.
 	 */
 	if (sysctl_sched_sync_hint_enable && cpu_active(this_cpu) && !cpu_halted(this_cpu) &&
 	    cpumask_test_cpu(this_cpu, task->cpus_ptr) &&
 	    cpumask_test_cpu(this_cpu, &wts->reduce_mask) &&
+	    walt_rt_task_fits_capacity(task, this_cpu) &&
 	    walt_should_honor_rt_sync(this_cpu_rq, task, sync)) {
 		fastpath = SYNC_WAKEUP;
 		*new_cpu = this_cpu;
-		goto out;
+		goto unlock;
 	}
 
-	*new_cpu = cpu; /* previous CPU as back up */
-	rq = cpu_rq(cpu);
-
-	rcu_read_lock();
 	curr = READ_ONCE(rq->curr); /* unlocked access */
 
 	/*
@@ -313,9 +351,12 @@ static void walt_select_task_rq_rt(void *unused, struct task_struct *task, int c
 				lowest_mask, walt_rt_task_fits_capacity);
 
 	packing_cpu = walt_find_and_choose_cluster_packing_cpu(0, task);
-	if (packing_cpu >= 0) {
+	if (ret && lowest_mask && packing_cpu >= 0 &&
+	    walt_rt_task_fits_capacity(task, packing_cpu)) {
 		while (packing_cpu < WALT_NR_CPUS) {
-			if (cpumask_test_cpu(packing_cpu, &wts->reduce_mask) &&
+			if (cpumask_test_cpu(packing_cpu, lowest_mask) &&
+				walt_rt_task_fits_capacity(task, packing_cpu) &&
+				cpumask_test_cpu(packing_cpu, &wts->reduce_mask) &&
 				cpumask_test_cpu(packing_cpu, task->cpus_ptr) &&
 				cpu_active(packing_cpu) &&
 				!cpu_halted(packing_cpu) &&
@@ -379,9 +420,12 @@ static void walt_rt_find_lowest_rq(void *unused, struct task_struct *task,
 	wts = (struct walt_task_struct *) task->android_vendor_data1;
 
 	packing_cpu = walt_find_and_choose_cluster_packing_cpu(0, task);
-	if (packing_cpu >= 0) {
+	if (ret && lowest_mask && packing_cpu >= 0 &&
+	    walt_rt_task_fits_capacity(task, packing_cpu)) {
 		while (packing_cpu < WALT_NR_CPUS) {
-			if (cpumask_test_cpu(packing_cpu, &wts->reduce_mask) &&
+			if (cpumask_test_cpu(packing_cpu, lowest_mask) &&
+				walt_rt_task_fits_capacity(task, packing_cpu) &&
+				cpumask_test_cpu(packing_cpu, &wts->reduce_mask) &&
 				cpumask_test_cpu(packing_cpu, task->cpus_ptr) &&
 				cpu_active(packing_cpu) &&
 				!cpu_halted(packing_cpu) &&
