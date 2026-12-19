@@ -37,6 +37,15 @@ config KSU_MULTI_MANAGER
 	  root management works, while features that need their own kernel
 	  code (KPM, their dynamic manager, extensions) do not.
 
+config KSU_SELINUX_HIDE_DEFAULT
+	bool "Hide SELinux modifications by default"
+	depends on KSU
+	default y
+	help
+	  Turn on "Hide SELinux modification" at boot when the user has no
+	  saved choice for it. It can still be turned off in the manager,
+	  unlike with the force_feature boot parameter, which locks it.
+
 config KSU_DISABLE_POLICY
 	bool "Disable KernelSU policy profiles"
 	depends on KSU

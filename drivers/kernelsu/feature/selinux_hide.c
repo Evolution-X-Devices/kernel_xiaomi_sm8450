@@ -682,6 +682,20 @@ static const struct ksu_feature_handler selinux_hide_handler = {
     .set_handler = selinux_hide_feature_set,
 };
 
+// Must run before ksud loads the saved feature config, which overrides this
+void ksu_selinux_hide_apply_default()
+{
+    int ret;
+
+    if (!IS_ENABLED(CONFIG_KSU_SELINUX_HIDE_DEFAULT) || ksu_feature_is_forced(KSU_FEATURE_SELINUX_HIDE))
+        return;
+
+    // does nothing if it is already running
+    ret = selinux_hide_feature_set(1);
+    if (ret)
+        pr_warn("selinux_hide: enable by default failed: %d\n", ret);
+}
+
 void ksu_selinux_hide_handle_second_stage()
 {
     initialize_fake_status();
