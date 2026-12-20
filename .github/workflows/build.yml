@@ -1,0 +1,173 @@
+name: Build EvoX Kernel 6.6
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Kernel
+      uses: actions/checkout@v4
+
+    - name: Install Dependencies
+      run: |
+        sudo apt update
+        sudo apt install -y bc bison build-essential flex libssl-dev libelf-dev zip \
+          gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl \
+          lz4 libxml2-utils python3 ccache
+
+    - name: Download AOSP Clang
+      run: |
+        mkdir -p $HOME/clang
+        cd $HOME/clang
+        wget -q -O clang.tar.gz https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz
+        tar -xzf clang.tar.gz
+        echo "$HOME/clang/bin" >> $GITHUB_PATH
+
+    - name: Fetch EvoX Device Tree
+      run: |
+        set +e
+        rm -rf ../marble-device
+        # Клонируем дерево устройства от EvoX
+        git clone https://github.com/Evolution-X-Devices/device_xiaomi_marble.git ../marble-device -b sixteen
+        
+        mkdir -p arch/arm64/configs
+        if [ -f ../marble-device/configs/marble_defconfig ]; then
+          cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
+        elif [ -f ../marble-device/configs/vendor/marble_defconfig ]; then
+          cp ../marble-device/configs/vendor/marble_defconfig arch/arm64/configs/
+        else
+          echo "Конфиг не найден, используем GKI"
+          cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
+        fi
+        exit 0
+
+    - name: Build Kernel & Modules
+      run: |
+        export ARCH=arm64
+        export SUBARCH=arm64
+        export CC=clang
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+        export CROSS_COMPILE=aarch64-linux-gnu-
+        export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        
+        make O=out ARCH=arm64 CC=clang marble_defconfig
+        make O=out ARCH=arm64 CC=clang olddefconfig
+        make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz dtbs modules 2>&1 | tee build.log
+
+    - name: Package AnyKernel3
+      run: |
+        git clone https://github.com/osm0sis/AnyKernel3.git anykernel
+        
+        if [ -f out/arch/arm64/boot/Image.gz ]; then
+          cp out/arch/arm64/boot/Image.gz anykernel/
+        elif [ -f out/arch/arm64/boot/Image ]; then
+          cp out/arch/arm64/boot/Image anykernel/
+        else
+          echo "ЯДРО НЕ СОБРАЛОСЬ"
+          exit 1
+        fi
+        
+        mkdir -p anykernel/dtb
+        find out/arch/arm64/boot/dts -name "*.dtb" -exec cp {} anykernel/dtb/ \;
+        
+        mkdir -p anykernel/modules
+        find out -name "*.ko" -exec cp {} anykernel/modules/ \;
+        
+        cd anykernel
+        sed -i 's/do.devicecheck=0/do.devicecheck=1/g' anykernel.sh
+        sed -i 's/device.name1=.*/device.name1=marble/g' anykernel.sh
+        sed -i 's/^#*do.modules=.*/do.modules=1/g' anykernel.sh
+        
+        zip -r9 ../Kernel_EvoX_6.6_Marble.zip * -x .git/* *.zip
+
+    - name: Upload Kernel ZIP
+      uses: actions/upload-artifact@v4
+      with:
+        name: Kernel_EvoX_6.6_Marble
+        path: Kernel_EvoX_6.6_Marble.zipname: Build EvoX Kernel 6.6
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout Kernel
+      uses: actions/checkout@v4
+
+    - name: Install Dependencies
+      run: |
+        sudo apt update
+        sudo apt install -y bc bison build-essential flex libssl-dev libelf-dev zip \
+          gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl \
+          lz4 libxml2-utils python3 ccache
+
+    - name: Download AOSP Clang
+      run: |
+        mkdir -p $HOME/clang
+        cd $HOME/clang
+        wget -q -O clang.tar.gz https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz
+        tar -xzf clang.tar.gz
+        echo "$HOME/clang/bin" >> $GITHUB_PATH
+
+    - name: Fetch EvoX Device Tree
+      run: |
+        set +e
+        rm -rf ../marble-device
+        # Клонируем дерево устройства от EvoX
+        git clone https://github.com/Evolution-X-Devices/device_xiaomi_marble.git ../marble-device -b sixteen
+        
+        mkdir -p arch/arm64/configs
+        if [ -f ../marble-device/configs/marble_defconfig ]; then
+          cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
+        elif [ -f ../marble-device/configs/vendor/marble_defconfig ]; then
+          cp ../marble-device/configs/vendor/marble_defconfig arch/arm64/configs/
+        else
+          echo "Конфиг не найден, используем GKI"
+          cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
+        fi
+        exit 0
+
+    - name: Build Kernel & Modules
+      run: |
+        export ARCH=arm64
+        export SUBARCH=arm64
+        export CC=clang
+        export CLANG_TRIPLE=aarch64-linux-gnu-
+        export CROSS_COMPILE=aarch64-linux-gnu-
+        export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+        
+        make O=out ARCH=arm64 CC=clang marble_defconfig
+        make O=out ARCH=arm64 CC=clang olddefconfig
+        make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz dtbs modules 2>&1 | tee build.log
+
+    - name: Package AnyKernel3
+      run: |
+        git clone https://github.com/osm0sis/AnyKernel3.git anykernel
+        
+        if [ -f out/arch/arm64/boot/Image.gz ]; then
+          cp out/arch/arm64/boot/Image.gz anykernel/
+        elif [ -f out/arch/arm64/boot/Image ]; then
+          cp out/arch/arm64/boot/Image anykernel/
+        else
+          echo "ЯДРО НЕ СОБРАЛОСЬ"
+          exit 1
+        fi
+        
+        mkdir -p anykernel/dtb
+        find out/arch/arm64/boot/dts -name "*.dtb" -exec cp {} anykernel/dtb/ \;
+        
+        mkdir -p anykernel/modules
+        find out -name "*.ko" -exec cp {} anykernel/modules/ \;
+        
+        cd anykernel
+        sed -i 's/do.devicecheck=0/do.devicecheck=1/g' anykernel.sh
+        sed -i 's/device.name1=.*/device.name1=marble/g' anykernel.sh
+        sed -i 's/^#*do.modules=.*/do.modules=1/g' anykernel.sh
+        
+        zip -r9 ../Kernel_EvoX_6.6_Marble.zip * -x .git/* *.zip
+
+    - name: Upload Kernel ZIP
+      uses: actions/upload-artifact@v4
+      with:
+        name: Kernel_EvoX_6.6_Marble
+        path: Kernel_EvoX_6.6_Marble.zip

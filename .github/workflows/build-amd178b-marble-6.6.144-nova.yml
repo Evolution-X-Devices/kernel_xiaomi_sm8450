@@ -1,0 +1,113 @@
+name: Reproduce AMD178B Marble 6.6.144 Nova baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-6.6.144-nova-baseline
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 2G
+      KBUILD_BUILD_USER: build
+      KBUILD_BUILD_HOST: marble
+      KBUILD_BUILD_VERSION: '3'
+      KBUILD_BUILD_TIMESTAMP: 'Thu Nov 19 12:00:00 UTC 2026'
+      SOURCE_DATE_EPOCH: '1795089600'
+      LC_ALL: C
+      TZ: UTC
+    steps:
+      - name: Checkout this project
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout exact AMD178B 6.6.144 Nova build recipe
+        uses: actions/checkout@v4
+        with:
+          repository: AMD178B/Marble-6.6-Porting
+          ref: 9434630fb5bd62aa13d179f92c3b3be95a3831a3
+          path: amd178b-reference
+          persist-credentials: false
+
+      - name: Prepare runner and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup
+          if (( $(df -Pk "$RUNNER_TEMP" | awk 'NR==2{print $4}') < 25*1024*1024 )); then
+            sudo rm -rf -- /opt/hostedtoolcache /usr/local/share/boost /opt/google/chrome /usr/share/swift
+          fi
+          if (( $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) < 12*1024*1024 )); then
+            swap="$RUNNER_TEMP/marble.swap"
+            sudo install -m 600 /dev/null "$swap"
+            sudo fallocate -l 12G "$swap"
+            sudo mkswap "$swap"
+            sudo swapon "$swap"
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bc bison build-essential ccache flex \
+            kmod libelf-dev libssl-dev libdw-dev liblz4-tool libzstd-dev pahole zstd rsync \
+            libncurses-dev device-tree-compiler jq python3 openssl
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: marble66-144-nova-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            marble66-144-nova-${{ runner.os }}-
+
+      - name: Fetch pinned kernel, modules, Nova and Clang sources
+        working-directory: amd178b-reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITHUB_WORKSPACE="$PWD" bash ci/marble-sources.sh
+
+      - name: Build Image and 28 external driver groups
+        working-directory: amd178b-reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang --version
+          export CCACHE_BASEDIR="$RUNNER_TEMP/marble"
+          ccache -z
+          python3 -u ci/marble-build.py --build
+
+      - name: Sign modules and verify ABI, vermagic and CMS signatures
+        working-directory: amd178b-reference
+        run: python3 -u ci/marble-verify.py
+
+      - name: Upload verified 6.6.144 Nova kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-6.6.144-nova-baseline-${{ github.sha }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/marble/artifacts/Image
+            ${{ runner.temp }}/marble/artifacts/.config
+            ${{ runner.temp }}/marble/artifacts/System.map
+            ${{ runner.temp }}/marble/artifacts/Module.symvers
+            ${{ runner.temp }}/marble/artifacts/modules.tar.zst
+            ${{ runner.temp }}/marble/artifacts/modules.sha256
+            ${{ runner.temp }}/marble/artifacts/certs/signing_key.x509
+            ${{ runner.temp }}/marble/artifacts/verified-modules.tsv
+            ${{ runner.temp }}/marble/artifacts/SHA256SUMS
+
+      - name: Resource usage
+        if: always()
+        run: |
+          df -h "$RUNNER_TEMP"
+          ccache -s || true
