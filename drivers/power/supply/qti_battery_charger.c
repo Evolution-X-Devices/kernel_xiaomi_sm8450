@@ -1861,6 +1861,14 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
 	if (bcdev->curr_thermal_level > 0 || bcdev->user_thermal_level > 0)
 		battery_psy_apply_thermal_limit_locked(bcdev);
 	mutex_unlock(&bcdev->thermal_lock);
+
+	/* The firmware lost the navigation mode when it restarted */
+	if (bcdev->bypass_requested) {
+		rc = write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
+				XM_PROP_SMART_CHG, 0x3);
+		if (rc < 0)
+			pr_err("Failed to restore bypass charging, rc=%d\n", rc);
+	}
 #endif
 }
 
